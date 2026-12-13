@@ -1,0 +1,6 @@
+{
+  "name": "TheGridMaker",
+  "description": "Privacy-first, browser-based grid overlay and image-splitting tool for artists, illustrators, teachers, and content creators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
