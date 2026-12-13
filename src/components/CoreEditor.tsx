@@ -22,6 +22,9 @@ import {
   Check,
   RefreshCw,
   FileDown,
+  Crosshair,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import {
   GridConfig,
@@ -29,11 +32,24 @@ import {
   TransformState,
   UserSubscription,
   SavedGridSetup,
+  ReferenceFilterState,
 } from '../types';
-import { drawGridOverlay, drawTransformedImage } from '../utils/imageProcessing';
+import {
+  drawGridOverlay,
+  drawTransformedImage,
+  applyReferenceFilters,
+  drawCellSpotlightOverlay,
+} from '../utils/imageProcessing';
 import { SAMPLE_IMAGES } from '../utils/sampleImages';
 import jsPDF from 'jspdf';
-import { getA1Label } from '../utils/gridCalculations';
+import {
+  getA1Label,
+  calculateSquareGridRows,
+  calculateCenteredCrop,
+  findCellAtPoint,
+  getNextCellCoord,
+} from '../utils/gridCalculations';
+import { CellSpotlightLoupe } from './CellSpotlightLoupe';
 
 interface CoreEditorProps {
   subscription: UserSubscription;
@@ -47,6 +63,7 @@ interface CoreEditorProps {
   savedGrids: SavedGridSetup[];
   onSaveGrid: (name: string, config: GridConfig) => void;
   onLoadGrid: (config: GridConfig) => void;
+  onGridConfigChange?: (config: GridConfig) => void;
 }
 
 const DEFAULT_GRID_CONFIG: GridConfig = {
@@ -62,6 +79,16 @@ const DEFAULT_GRID_CONFIG: GridConfig = {
   showCenterCross: false,
   showRuler: false,
   backgroundColor: '#ffffff',
+  lockSquareCells: false,
+};
+
+const DEFAULT_FILTERS: ReferenceFilterState = {
+  grayscale: false,
+  valueLevels: 0,
+  blur: 0,
+  contrast: 100,
+  brightness: 100,
+  invert: false,
 };
 
 const DEFAULT_TRANSFORM: TransformState = {
@@ -91,28 +118,67 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
   savedGrids,
   onSaveGrid,
   onLoadGrid,
+  onGridConfigChange,
 }) => {
   const isPro = subscription.status === 'active' || subscription.status === 'trialing';
 
   // Canvas & Image State
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 800,
+    height: 600,
+  });
   const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
-  const [imageName, setImageName] = useState<string>('sample_portrait.jpg');
+  const [imageName, setImageName] = useState<string>('Classical Portrait Study');
   const [isBlankCanvasMode, setIsBlankCanvasMode] = useState<boolean>(false);
+  const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string>('');
+  const [renderVersion, setRenderVersion] = useState<number>(0);
 
   // Editor controls state
   const [gridConfig, setGridConfig] = useState<GridConfig>(() => {
-    const saved = localStorage.getItem('thegridmaker_draft_grid');
-    return saved ? JSON.parse(saved) : DEFAULT_GRID_CONFIG;
+    try {
+      const saved = localStorage.getItem('thegridmaker_draft_grid');
+      return saved ? JSON.parse(saved) : DEFAULT_GRID_CONFIG;
+    } catch {
+      return DEFAULT_GRID_CONFIG;
+    }
+  });
+
+  const [referenceFilters, setReferenceFilters] = useState<ReferenceFilterState>(() => {
+    try {
+      const saved = localStorage.getItem('thegridmaker_draft_filters');
+      return saved ? JSON.parse(saved) : DEFAULT_FILTERS;
+    } catch {
+      return DEFAULT_FILTERS;
+    }
   });
 
   const [transform, setTransform] = useState<TransformState>(() => {
-    const saved = localStorage.getItem('thegridmaker_draft_transform');
-    return saved ? JSON.parse(saved) : DEFAULT_TRANSFORM;
+    try {
+      const saved = localStorage.getItem('thegridmaker_draft_transform');
+      return saved ? JSON.parse(saved) : DEFAULT_TRANSFORM;
+    } catch {
+      return DEFAULT_TRANSFORM;
+    }
   });
 
   const [crop, setCrop] = useState<CropState>(DEFAULT_CROP);
-  const [activeTab, setActiveTab] = useState<'grid' | 'transform' | 'labels' | 'export'>('grid');
+  const [activeTab, setActiveTab] = useState<'grid' | 'study' | 'transform' | 'labels' | 'export'>('grid');
+
+  // Cell Spotlight & Progress Tracker State
+  const [spotlightEnabled, setSpotlightEnabled] = useState<boolean>(false);
+  const [activeCell, setActiveCell] = useState<{ col: number; row: number }>({ col: 0, row: 0 });
+  const [completedCellsMap, setCompletedCellsMap] = useState<Record<string, string[]>>(() => {
+    try {
+      const saved = localStorage.getItem('thegridmaker_completed_cells');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Zoom state
   const [zoomLevel, setZoomLevel] = useState<number>(1);
@@ -154,31 +220,123 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
     }
   };
 
-  // Keyboard shortcut listener (Ctrl/Cmd + Z)
+  const progressKey = `${isBlankCanvasMode ? 'blank' : imageName}_${gridConfig.columns}x${gridConfig.rows}`;
+  const completedLabels = completedCellsMap[progressKey] || [];
+
+  // Keep parent synced with live gridConfig
+  useEffect(() => {
+    onGridConfigChange?.(gridConfig);
+  }, [gridConfig, onGridConfigChange]);
+
+  // Clamp active cell if rows/cols shrink
+  useEffect(() => {
+    setActiveCell((prev) => ({
+      col: Math.min(gridConfig.columns - 1, Math.max(0, prev.col)),
+      row: Math.min(gridConfig.rows - 1, Math.max(0, prev.row)),
+    }));
+  }, [gridConfig.columns, gridConfig.rows]);
+
+  // Helper to compute current effective canvas pixel dimensions
+  const getEffectiveDimensions = useCallback(() => {
+    if (isBlankCanvasMode || !imageElement) {
+      return { width: 1200, height: 900 };
+    }
+    const imgWidth = imageElement.naturalWidth || imageElement.width || 1200;
+    const imgHeight = imageElement.naturalHeight || imageElement.height || 800;
+    const croppedW = Math.max(1, Math.round((crop.width / 100) * imgWidth));
+    const croppedH = Math.max(1, Math.round((crop.height / 100) * imgHeight));
+    const isRotatedQuarter = transform.rotation === 90 || transform.rotation === 270;
+    return {
+      width: isRotatedQuarter ? croppedH : croppedW,
+      height: isRotatedQuarter ? croppedW : croppedH,
+    };
+  }, [isBlankCanvasMode, imageElement, crop.width, crop.height, transform.rotation]);
+
+  // Track canvas viewport dimensions for exact fit-to-screen + zoom scaling
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ width: rect.width, height: rect.height });
+      }
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [spotlightEnabled]);
+
+  const effectiveDims = getEffectiveDimensions();
+  const availW = Math.max(220, viewportSize.width - 32);
+  const availH = Math.max(220, viewportSize.height - 32);
+  const fitScale = Math.min(availW / effectiveDims.width, availH / effectiveDims.height, 1.25);
+  const displayWidth = Math.max(120, Math.round(effectiveDims.width * fitScale * zoomLevel));
+  const displayHeight = Math.max(120, Math.round(effectiveDims.height * fitScale * zoomLevel));
+
+  // Enforce square cell rows automatically when lockSquareCells is active
+  useEffect(() => {
+    if (!gridConfig.lockSquareCells) return;
+    const { width, height } = getEffectiveDimensions();
+    const targetRows = calculateSquareGridRows(width, height, gridConfig.columns);
+    if (targetRows !== gridConfig.rows) {
+      setGridConfig((prev) => ({ ...prev, rows: targetRows }));
+    }
+  }, [gridConfig.lockSquareCells, gridConfig.columns, gridConfig.rows, getEffectiveDimensions]);
+
+  // Keyboard shortcut listener (Ctrl/Cmd + Z & Spotlight arrow keys)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
           handleRedo();
         } else {
           handleUndo();
         }
+        return;
+      }
+
+      if (spotlightEnabled && !isInput) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setActiveCell((prev) => getNextCellCoord(prev.col, prev.row, gridConfig.columns, gridConfig.rows, 'right'));
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setActiveCell((prev) => getNextCellCoord(prev.col, prev.row, gridConfig.columns, gridConfig.rows, 'left'));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActiveCell((prev) => getNextCellCoord(prev.col, prev.row, gridConfig.columns, gridConfig.rows, 'down'));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActiveCell((prev) => getNextCellCoord(prev.col, prev.row, gridConfig.columns, gridConfig.rows, 'up'));
+        } else if (e.key === 'Escape') {
+          setSpotlightEnabled(false);
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [spotlightEnabled, gridConfig.columns, gridConfig.rows]);
 
   // Persist draft to localStorage
   useEffect(() => {
     try {
       localStorage.setItem('thegridmaker_draft_grid', JSON.stringify(gridConfig));
       localStorage.setItem('thegridmaker_draft_transform', JSON.stringify(transform));
+      localStorage.setItem('thegridmaker_draft_filters', JSON.stringify(referenceFilters));
+      localStorage.setItem('thegridmaker_completed_cells', JSON.stringify(completedCellsMap));
     } catch {
       // ignore storage quota issues
     }
-  }, [gridConfig, transform]);
+  }, [gridConfig, transform, referenceFilters, completedCellsMap]);
 
   // Load initial sample image
   useEffect(() => {
@@ -192,55 +350,72 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
     };
   }, [pushHistory]);
 
-  // RENDER PIPELINE
+  // RENDER PIPELINE (Base pure gridded canvas)
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    if (isBlankCanvasMode || !imageElement) {
-      // Blank grid paper mode (default 1200 x 900)
-      const w = 1200;
-      const h = 900;
-      canvas.width = w;
-      canvas.height = h;
-
-      ctx.fillStyle = gridConfig.backgroundColor || '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      drawGridOverlay(ctx, w, h, gridConfig);
-      return;
-    }
-
-    // Normal image mode
-    const imgWidth = imageElement.naturalWidth || imageElement.width || 1200;
-    const imgHeight = imageElement.naturalHeight || imageElement.height || 800;
-
-    // Swap dimensions if 90 or 270 deg
-    const isRotatedQuarter = transform.rotation === 90 || transform.rotation === 270;
-    const renderW = isRotatedQuarter ? imgHeight : imgWidth;
-    const renderH = isRotatedQuarter ? imgWidth : imgHeight;
-
+    const { width: renderW, height: renderH } = getEffectiveDimensions();
     canvas.width = renderW;
     canvas.height = renderH;
+
+    if (isBlankCanvasMode || !imageElement) {
+      ctx.fillStyle = gridConfig.backgroundColor || '#ffffff';
+      ctx.fillRect(0, 0, renderW, renderH);
+      drawGridOverlay(ctx, renderW, renderH, gridConfig);
+      setRenderVersion((v) => v + 1);
+      return;
+    }
 
     ctx.clearRect(0, 0, renderW, renderH);
 
     // 1. Draw transformed/cropped image
     drawTransformedImage(ctx, imageElement, renderW, renderH, transform, crop);
 
-    // 2. Draw grid overlay
+    // 2. Apply Artist Reference Studio Filters (Grayscale, Value Posterizer, Squint Blur, Contrast)
+    applyReferenceFilters(ctx, renderW, renderH, referenceFilters);
+
+    // 3. Draw crisp grid overlay on top of filtered image
     drawGridOverlay(ctx, renderW, renderH, gridConfig);
-  }, [imageElement, isBlankCanvasMode, gridConfig, transform, crop]);
+    setRenderVersion((v) => v + 1);
+  }, [imageElement, isBlankCanvasMode, gridConfig, transform, crop, referenceFilters, getEffectiveDimensions]);
 
   useEffect(() => {
     renderCanvas();
   }, [renderCanvas]);
 
-  // Handle local file upload (zero server upload guarantee)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // RENDER SPOTLIGHT OVERLAY CANVAS (separate layer so exports stay untouched)
+  useEffect(() => {
+    const overlay = overlayCanvasRef.current;
+    const base = canvasRef.current;
+    if (!overlay || !base) return;
+    overlay.width = base.width;
+    overlay.height = base.height;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+
+    drawCellSpotlightOverlay(
+      ctx,
+      overlay.width,
+      overlay.height,
+      gridConfig.columns,
+      gridConfig.rows,
+      activeCell,
+      completedLabels,
+      spotlightEnabled
+    );
+  }, [renderVersion, gridConfig.columns, gridConfig.rows, activeCell, completedLabels, spotlightEnabled]);
+
+  // Shared local image loader (zero server upload guarantee)
+  const loadImageFile = (file: File) => {
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      setUploadError('Unsupported file format. Please use PNG, JPG, WEBP, or GIF.');
+      return;
+    }
+    setUploadError('');
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -258,8 +433,25 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    loadImageFile(file);
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      loadImageFile(file);
+    }
+  };
+
   // Load sample image
   const selectSample = (sample: (typeof SAMPLE_IMAGES)[0]) => {
+    setUploadError('');
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.src = sample.url;
@@ -267,18 +459,62 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
       setImageElement(img);
       setImageName(sample.title);
       setIsBlankCanvasMode(false);
-      setGridConfig((prev) => ({
-        ...prev,
+      const nextGrid = {
+        ...gridConfig,
         columns: sample.defaultCols,
-        rows: sample.defaultRows,
-      }));
+        rows: gridConfig.lockSquareCells
+          ? calculateSquareGridRows(img.naturalWidth || 1200, img.naturalHeight || 900, sample.defaultCols)
+          : sample.defaultRows,
+      };
+      setGridConfig(nextGrid);
       setTransform(DEFAULT_TRANSFORM);
       setCrop(DEFAULT_CROP);
-      pushHistory(
-        { ...gridConfig, columns: sample.defaultCols, rows: sample.defaultRows },
-        DEFAULT_TRANSFORM
-      );
+      pushHistory(nextGrid, DEFAULT_TRANSFORM);
     };
+  };
+
+  // Spotlight & cell completion handlers
+  const handleOverlayClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const overlay = overlayCanvasRef.current;
+    if (!overlay) return;
+    const rect = overlay.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * overlay.width;
+    const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * overlay.height;
+    const hit = findCellAtPoint(px, py, overlay.width, overlay.height, gridConfig.columns, gridConfig.rows);
+    if (!hit) return;
+
+    setActiveCell({ col: hit.col, row: hit.row });
+    if (!spotlightEnabled) {
+      setSpotlightEnabled(true);
+    }
+  };
+
+  const handleStepCell = (direction: 'prev' | 'next') => {
+    setActiveCell((prev) =>
+      getNextCellCoord(prev.col, prev.row, gridConfig.columns, gridConfig.rows, direction)
+    );
+  };
+
+  const handleToggleCellComplete = (label: string, advanceOnComplete: boolean) => {
+    setCompletedCellsMap((prev) => {
+      const existing = prev[progressKey] || [];
+      const updated = existing.includes(label)
+        ? existing.filter((l) => l !== label)
+        : [...existing, label];
+      return { ...prev, [progressKey]: updated };
+    });
+
+    if (advanceOnComplete) {
+      handleStepCell('next');
+    }
+  };
+
+  const handleClearProgress = () => {
+    setCompletedCellsMap((prev) => {
+      const next = { ...prev };
+      delete next[progressKey];
+      return next;
+    });
   };
 
   // Export current canvas as PNG/JPEG
@@ -389,9 +625,9 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
   };
 
   return (
-    <div className="flex flex-col lg:flex-row flex-1 h-[calc(100vh-4rem)] overflow-hidden bg-slate-100">
+    <div className="flex flex-col lg:flex-row flex-1 lg:h-[calc(100vh-4rem)] lg:overflow-hidden bg-slate-100">
       {/* LEFT COLUMN: Canvas Preview Area (65%) */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden border-r border-slate-200 bg-slate-900/5 relative">
+      <div className="flex-1 flex flex-col lg:h-full lg:overflow-hidden border-r border-slate-200 bg-slate-900/5 relative">
         {/* Workspace Toolbar */}
         <div className="flex items-center justify-between px-4 py-2.5 bg-white border-b border-slate-200 text-xs">
           {/* File input & sample chips */}
@@ -415,6 +651,24 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>{isBlankCanvasMode ? 'Using Blank Grid' : 'Blank Grid Paper'}</span>
+            </button>
+
+            <button
+              onClick={() => setSpotlightEnabled((s) => !s)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors shrink-0 ${
+                spotlightEnabled
+                  ? 'bg-amber-100 border-amber-400 text-amber-950 font-semibold'
+                  : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+              aria-pressed={spotlightEnabled}
+              title="Isolate one cell at a time with magnified loupe and progress tracking"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-amber-600" />
+              <span>
+                {spotlightEnabled
+                  ? `Focus: ${getA1Label(activeCell.col, activeCell.row)}`
+                  : 'Cell Focus'}
+              </span>
             </button>
 
             {/* Undo / Redo */}
@@ -537,26 +791,90 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
           ))}
         </div>
 
-        {/* Canvas Display Viewport */}
-        <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-slate-200/50 relative">
+        {/* Upload error notice */}
+        {uploadError && (
           <div
-            style={{
-              transform: `scale(${zoomLevel})`,
-              transformOrigin: 'center center',
-              transition: 'transform 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
-            className="shadow-2xl border border-slate-300 rounded bg-white overflow-hidden max-w-full max-h-full"
+            role="alert"
+            className="flex items-center justify-between px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-800"
           >
-            <canvas ref={canvasRef} data-testid="grid-canvas" className="block max-w-none" />
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>{uploadError}</span>
+            </div>
+            <button
+              onClick={() => setUploadError('')}
+              className="p-0.5 hover:bg-red-100 rounded"
+              aria-label="Dismiss upload error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
+        )}
+
+        {/* Canvas Display Viewport + Docked Spotlight Loupe */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          <div
+            ref={viewportRef}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingOver(true);
+            }}
+            onDragLeave={() => setIsDraggingOver(false)}
+            onDrop={handleDrop}
+            className={`h-[380px] lg:h-auto lg:flex-1 lg:min-h-0 overflow-auto p-4 flex relative transition-colors ${
+              isDraggingOver ? 'bg-slate-300/70 ring-2 ring-inset ring-slate-900' : 'bg-slate-200/50'
+            }`}
+          >
+            <div
+              style={{
+                width: `${displayWidth}px`,
+                height: `${displayHeight}px`,
+              }}
+              className="m-auto relative shadow-2xl border border-slate-300 rounded bg-white overflow-hidden shrink-0"
+            >
+              <canvas
+                ref={canvasRef}
+                data-testid="grid-canvas"
+                className="block w-full h-full"
+              />
+              <canvas
+                ref={overlayCanvasRef}
+                data-testid="grid-spotlight-overlay"
+                onClick={handleOverlayClick}
+                title={
+                  spotlightEnabled
+                    ? 'Click any cell to focus it'
+                    : 'Click any cell to enter Cell Focus Mode'
+                }
+                className="absolute inset-0 block w-full h-full cursor-crosshair"
+              />
+            </div>
+          </div>
+
+          {spotlightEnabled && (
+            <div className="lg:w-[300px] border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50 p-3 flex items-center justify-center shrink-0">
+              <CellSpotlightLoupe
+                activeCell={activeCell}
+                cols={gridConfig.columns}
+                rows={gridConfig.rows}
+                completedLabels={completedLabels}
+                sourceCanvasRef={canvasRef}
+                renderVersion={renderVersion}
+                onStepCell={handleStepCell}
+                onToggleComplete={handleToggleCellComplete}
+                onClearProgress={handleClearProgress}
+                onExitSpotlight={() => setSpotlightEnabled(false)}
+              />
+            </div>
+          )}
         </div>
 
         {/* Canvas Bottom Status Bar */}
-        <div className="flex items-center justify-between px-4 py-1.5 bg-white border-t border-slate-200 text-[11px] text-slate-500 font-mono">
+        <div className="flex items-center justify-between px-4 py-1.5 bg-white border-t border-slate-200 text-[11px] text-slate-500 font-mono tabular-nums">
           <span>
-            {isBlankCanvasMode ? 'Blank Grid Paper' : imageName} •{' '}
-            {gridConfig.columns} cols × {gridConfig.rows} rows (
-            {gridConfig.columns * gridConfig.rows} cells)
+            {isBlankCanvasMode ? 'Blank Grid Paper' : imageName} · {gridConfig.columns}×
+            {gridConfig.rows} ({gridConfig.columns * gridConfig.rows} cells)
+            {completedLabels.length > 0 && ` · ${completedLabels.length} drawn`}
           </span>
           <span className="text-emerald-700 font-sans font-medium">
             100% In-Browser • 0 Bytes Sent to Cloud
@@ -565,42 +883,52 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
       </div>
 
       {/* RIGHT COLUMN: Control Panel (35%) */}
-      <div className="w-full lg:w-[380px] xl:w-[420px] bg-white flex flex-col h-full border-t lg:border-t-0 border-slate-200 overflow-hidden shrink-0">
+      <div className="w-full lg:w-[380px] xl:w-[420px] bg-white flex flex-col lg:h-full border-t lg:border-t-0 border-slate-200 lg:overflow-hidden shrink-0">
         {/* Tab Headers */}
         <div className="flex items-center border-b border-slate-200 text-xs font-medium">
           <button
             onClick={() => setActiveTab('grid')}
-            className={`flex-1 py-3 text-center border-b-2 transition-colors ${
+            className={`flex-1 py-3 text-center border-b-2 transition-colors whitespace-nowrap px-1 ${
               activeTab === 'grid'
                 ? 'border-slate-900 text-slate-900 font-semibold'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            Grid Lines
+            Grid
+          </button>
+          <button
+            onClick={() => setActiveTab('study')}
+            className={`flex-1 py-3 text-center border-b-2 transition-colors whitespace-nowrap px-1 ${
+              activeTab === 'study'
+                ? 'border-slate-900 text-slate-900 font-semibold'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Study
           </button>
           <button
             onClick={() => setActiveTab('transform')}
-            className={`flex-1 py-3 text-center border-b-2 transition-colors ${
+            className={`flex-1 py-3 text-center border-b-2 transition-colors whitespace-nowrap px-1 ${
               activeTab === 'transform'
                 ? 'border-slate-900 text-slate-900 font-semibold'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            Crop & Angle
+            Crop
           </button>
           <button
             onClick={() => setActiveTab('labels')}
-            className={`flex-1 py-3 text-center border-b-2 transition-colors ${
+            className={`flex-1 py-3 text-center border-b-2 transition-colors whitespace-nowrap px-1 ${
               activeTab === 'labels'
                 ? 'border-slate-900 text-slate-900 font-semibold'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            Labels & Presets
+            Labels
           </button>
           <button
             onClick={() => setActiveTab('export')}
-            className={`flex-1 py-3 text-center border-b-2 transition-colors ${
+            className={`flex-1 py-3 text-center border-b-2 transition-colors whitespace-nowrap px-1 ${
               activeTab === 'export'
                 ? 'border-slate-900 text-slate-900 font-semibold'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -671,19 +999,22 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Rows ({gridConfig.rows})
+                    Rows ({gridConfig.rows}){gridConfig.lockSquareCells ? ' · Auto' : ''}
                   </label>
                   <input
                     type="range"
                     min="2"
                     max="40"
+                    disabled={Boolean(gridConfig.lockSquareCells)}
                     value={gridConfig.rows}
                     onChange={(e) => {
                       const newConfig = { ...gridConfig, rows: parseInt(e.target.value, 10) };
                       setGridConfig(newConfig);
                       pushHistory(newConfig, transform);
                     }}
-                    className="w-full accent-slate-900 cursor-pointer"
+                    className={`w-full accent-slate-900 ${
+                      gridConfig.lockSquareCells ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
                   />
                 </div>
               </div>
@@ -766,6 +1097,18 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
               {/* Artist Geometric Helpers */}
               <div className="pt-2 border-t border-slate-200 space-y-3">
                 <label className="flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer">
+                  <span>Lock Square Cells (1:1 Ratio)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(gridConfig.lockSquareCells)}
+                    onChange={(e) =>
+                      setGridConfig({ ...gridConfig, lockSquareCells: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900 h-4 w-4"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer">
                   <span>Diagonal Cell Crosses (X)</span>
                   <input
                     type="checkbox"
@@ -789,6 +1132,237 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
                   />
                 </label>
               </div>
+            </div>
+          )}
+
+          {/* TAB 2: ARTIST REFERENCE STUDY & VALUE FILTERS */}
+          {activeTab === 'study' && (
+            <div className="space-y-6">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-2">
+                  Quick Value Study Presets
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setReferenceFilters(DEFAULT_FILTERS)}
+                    className={`py-2 px-2.5 text-xs font-medium rounded-md border text-left transition-colors ${
+                      !referenceFilters.grayscale &&
+                      referenceFilters.valueLevels === 0 &&
+                      referenceFilters.blur === 0 &&
+                      referenceFilters.contrast === 100 &&
+                      referenceFilters.brightness === 100 &&
+                      !referenceFilters.invert
+                        ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Original Photo
+                  </button>
+                  <button
+                    onClick={() =>
+                      setReferenceFilters({
+                        ...DEFAULT_FILTERS,
+                        grayscale: true,
+                        contrast: 120,
+                      })
+                    }
+                    className={`py-2 px-2.5 text-xs font-medium rounded-md border text-left transition-colors ${
+                      referenceFilters.grayscale &&
+                      referenceFilters.valueLevels === 0 &&
+                      referenceFilters.blur === 0
+                        ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Charcoal Value (B&amp;W)
+                  </button>
+                  <button
+                    onClick={() =>
+                      setReferenceFilters({
+                        ...DEFAULT_FILTERS,
+                        grayscale: true,
+                        valueLevels: 4,
+                        contrast: 115,
+                      })
+                    }
+                    className={`py-2 px-2.5 text-xs font-medium rounded-md border text-left transition-colors ${
+                      referenceFilters.valueLevels === 4 && referenceFilters.grayscale
+                        ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    4-Step Notan Study
+                  </button>
+                  <button
+                    onClick={() =>
+                      setReferenceFilters({
+                        ...DEFAULT_FILTERS,
+                        blur: 5,
+                        contrast: 115,
+                      })
+                    }
+                    className={`py-2 px-2.5 text-xs font-medium rounded-md border text-left transition-colors ${
+                      referenceFilters.blur >= 4 && referenceFilters.valueLevels === 0
+                        ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Squint Massing Blur
+                  </button>
+                </div>
+              </div>
+
+              {/* Toggles */}
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer">
+                  <span>Grayscale (Strip Hue Distraction)</span>
+                  <input
+                    type="checkbox"
+                    checked={referenceFilters.grayscale}
+                    onChange={(e) =>
+                      setReferenceFilters({ ...referenceFilters, grayscale: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900 h-4 w-4"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer">
+                  <span>Invert Values (Negative Space)</span>
+                  <input
+                    type="checkbox"
+                    checked={referenceFilters.invert}
+                    onChange={(e) =>
+                      setReferenceFilters({ ...referenceFilters, invert: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900 h-4 w-4"
+                  />
+                </label>
+              </div>
+
+              {/* Value Posterizer / Notan Slider */}
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Value Posterizer (Notan Steps)</span>
+                  <span className="font-mono text-slate-500">
+                    {referenceFilters.valueLevels < 2
+                      ? 'Off'
+                      : `${referenceFilters.valueLevels} tones`}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="8"
+                  value={referenceFilters.valueLevels < 2 ? 1 : referenceFilters.valueLevels}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    setReferenceFilters({
+                      ...referenceFilters,
+                      valueLevels: val < 2 ? 0 : val,
+                    });
+                  }}
+                  className="w-full accent-slate-900 cursor-pointer"
+                />
+                <div className="flex justify-between text-[11px] text-slate-500 font-mono mt-1">
+                  <span>Off</span>
+                  <span>2 (Pure Notan)</span>
+                  <span>5 (Mid-tones)</span>
+                  <span>8</span>
+                </div>
+              </div>
+
+              {/* Squint Blur Slider */}
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Squint Blur (Mass Shadows)</span>
+                  <span className="font-mono text-slate-500">{referenceFilters.blur}px</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="10"
+                  step="1"
+                  value={referenceFilters.blur}
+                  onChange={(e) =>
+                    setReferenceFilters({
+                      ...referenceFilters,
+                      blur: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-slate-900 cursor-pointer"
+                />
+              </div>
+
+              {/* Contrast & Brightness */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                    <span>Contrast</span>
+                    <span className="font-mono text-slate-500">{referenceFilters.contrast}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="50"
+                    max="200"
+                    step="5"
+                    value={referenceFilters.contrast}
+                    onChange={(e) =>
+                      setReferenceFilters({
+                        ...referenceFilters,
+                        contrast: parseInt(e.target.value, 10),
+                      })
+                    }
+                    className="w-full accent-slate-900 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                    <span>Brightness</span>
+                    <span className="font-mono text-slate-500">{referenceFilters.brightness}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="50"
+                    max="150"
+                    step="5"
+                    value={referenceFilters.brightness}
+                    onChange={(e) =>
+                      setReferenceFilters({
+                        ...referenceFilters,
+                        brightness: parseInt(e.target.value, 10),
+                      })
+                    }
+                    className="w-full accent-slate-900 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Cell Focus Shortcut Card */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Cell Focus &amp; Progress</span>
+                  <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                    {completedLabels.length}/{gridConfig.columns * gridConfig.rows} drawn
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Spotlight a single cell with a magnified 2×2 sub-grid loupe and track completed squares.
+                </p>
+                <button
+                  onClick={() => setSpotlightEnabled((s) => !s)}
+                  className="w-full py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors"
+                >
+                  {spotlightEnabled ? 'Exit Cell Focus Mode' : `Focus Cell ${getA1Label(activeCell.col, activeCell.row)}`}
+                </button>
+              </div>
+
+              <button
+                onClick={() => setReferenceFilters(DEFAULT_FILTERS)}
+                className="w-full py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reset Study Filters</span>
+              </button>
             </div>
           )}
 
@@ -876,7 +1450,12 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
                   {(['free', '1:1', '4:5', '3:4', '2:3', '16:9'] as const).map((ratio) => (
                     <button
                       key={ratio}
-                      onClick={() => setCrop({ ...crop, aspectRatio: ratio })}
+                      onClick={() => {
+                        const imgW = imageElement?.naturalWidth || imageElement?.width || 1200;
+                        const imgH = imageElement?.naturalHeight || imageElement?.height || 900;
+                        const nextCrop = calculateCenteredCrop(imgW, imgH, ratio);
+                        setCrop({ ...nextCrop, aspectRatio: ratio });
+                      }}
                       className={`py-1.5 text-xs font-mono rounded border transition-colors ${
                         crop.aspectRatio === ratio
                           ? 'bg-slate-900 text-white border-slate-900 font-semibold'
@@ -888,6 +1467,41 @@ export const CoreEditor: React.FC<CoreEditorProps> = ({
                   ))}
                 </div>
               </div>
+
+              {/* Crop Frame Pan Offset Slider when cropped */}
+              {(crop.width < 100 || crop.height < 100) && (
+                <div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                    <span>
+                      Crop Frame Position ({crop.width < 100 ? 'Horizontal' : 'Vertical'})
+                    </span>
+                    <span className="font-mono text-slate-500">
+                      {crop.width < 100
+                        ? `${Math.round((crop.x / Math.max(0.01, 100 - crop.width)) * 100)}%`
+                        : `${Math.round((crop.y / Math.max(0.01, 100 - crop.height)) * 100)}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={
+                      crop.width < 100
+                        ? Math.round((crop.x / Math.max(0.01, 100 - crop.width)) * 100)
+                        : Math.round((crop.y / Math.max(0.01, 100 - crop.height)) * 100)
+                    }
+                    onChange={(e) => {
+                      const pct = parseInt(e.target.value, 10) / 100;
+                      if (crop.width < 100) {
+                        setCrop({ ...crop, x: Number(((100 - crop.width) * pct).toFixed(2)) });
+                      } else {
+                        setCrop({ ...crop, y: Number(((100 - crop.height) * pct).toFixed(2)) });
+                      }
+                    }}
+                    className="w-full accent-slate-900 cursor-pointer"
+                  />
+                </div>
+              )}
 
               {/* Reset Transforms */}
               <button

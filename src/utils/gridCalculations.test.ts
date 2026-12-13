@@ -6,6 +6,11 @@ import {
   calculateGridCells,
   calculatePosterSheets,
   calculateMuralScale,
+  calculateSquareGridRows,
+  calculateCenteredCrop,
+  findCellAtPoint,
+  getNextCellCoord,
+  posterizeValue,
 } from './gridCalculations';
 import { calculateChallengeStats, CHALLENGE_DAYS } from './challengeLogic';
 
@@ -80,3 +85,73 @@ test('calculateChallengeStats handles empty, partial, and 30-day completed state
 
   assert.equal(CHALLENGE_DAYS.length, 30);
 });
+
+test('calculateSquareGridRows returns row count yielding square cells', () => {
+  // 1200x900 (4:3) with 8 columns -> cellWidth = 150 -> 900/150 = 6 rows
+  assert.equal(calculateSquareGridRows(1200, 900, 8), 6);
+  // 1000x1000 square with 5 columns -> 5 rows
+  assert.equal(calculateSquareGridRows(1000, 1000, 5), 5);
+  // Extreme narrow image still clamps >= 1
+  assert.equal(calculateSquareGridRows(1000, 50, 10), 1);
+});
+
+test('calculateCenteredCrop computes accurate aspect ratio crop percentages', () => {
+  // 1200x900 cropped to 1:1 -> width 75%, height 100%, x offset 12.5%
+  const sq = calculateCenteredCrop(1200, 900, '1:1');
+  assert.equal(sq.width, 75);
+  assert.equal(sq.height, 100);
+  assert.equal(sq.x, 12.5);
+  assert.equal(sq.y, 0);
+
+  // 1200x900 cropped to 16:9 -> width 100%, height ~56.25%
+  const wide = calculateCenteredCrop(1200, 900, '16:9');
+  assert.equal(wide.width, 100);
+  assert.equal(wide.height, 75);
+  assert.equal(wide.y, 12.5);
+
+  // Free returns full frame
+  assert.deepEqual(calculateCenteredCrop(1200, 900, 'free'), {
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+  });
+});
+
+test('findCellAtPoint maps coordinates to A1 cell and handles out-of-bounds', () => {
+  assert.deepEqual(findCellAtPoint(10, 10, 800, 600, 4, 3), {
+    col: 0,
+    row: 0,
+    label: 'A1',
+  });
+  assert.deepEqual(findCellAtPoint(799, 599, 800, 600, 4, 3), {
+    col: 3,
+    row: 2,
+    label: 'D3',
+  });
+  assert.equal(findCellAtPoint(-5, 10, 800, 600, 4, 3), null);
+  assert.equal(findCellAtPoint(900, 10, 800, 600, 4, 3), null);
+});
+
+test('getNextCellCoord advances in reading order and directional arrows', () => {
+  // Wraps end of row to next row
+  assert.deepEqual(getNextCellCoord(2, 0, 3, 3, 'next'), { col: 0, row: 1 });
+  // Wraps final cell back to A1
+  assert.deepEqual(getNextCellCoord(2, 2, 3, 3, 'next'), { col: 0, row: 0 });
+  // Prev from A1 wraps to final cell
+  assert.deepEqual(getNextCellCoord(0, 0, 3, 3, 'prev'), { col: 2, row: 2 });
+  // Arrow clamping
+  assert.deepEqual(getNextCellCoord(0, 0, 3, 3, 'left'), { col: 0, row: 0 });
+  assert.deepEqual(getNextCellCoord(1, 1, 3, 3, 'down'), { col: 1, row: 2 });
+});
+
+test('posterizeValue quantizes luminance into discrete Notan steps', () => {
+  // 2 levels (pure black and white Notan)
+  assert.equal(posterizeValue(10, 2), 0);
+  assert.equal(posterizeValue(240, 2), 255);
+  // 3 levels (0, 128, 255)
+  assert.equal(posterizeValue(0, 3), 0);
+  assert.equal(posterizeValue(128, 3), 128);
+  assert.equal(posterizeValue(255, 3), 255);
+});
+

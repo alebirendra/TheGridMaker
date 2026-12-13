@@ -19,6 +19,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
   const [isStudentDiscountActive, setIsStudentDiscountActive] = useState<boolean>(false);
   const [schoolEmail, setSchoolEmail] = useState<string>('');
   const [studentVerified, setStudentVerified] = useState<boolean>(false);
+  const [studentError, setStudentError] = useState<string>('');
   const [isCheckingOut, setIsCheckingOut] = useState<boolean>(false);
 
   if (!isOpen) return null;
@@ -34,17 +35,25 @@ export const PricingModal: React.FC<PricingModalProps> = ({
 
   const handleVerifyStudent = (e: React.FormEvent) => {
     e.preventDefault();
-    if (schoolEmail.includes('@') && (schoolEmail.endsWith('.edu') || schoolEmail.includes('school') || schoolEmail.includes('ac.'))) {
+    const normalized = schoolEmail.trim().toLowerCase();
+    if (
+      normalized.includes('@') &&
+      (normalized.endsWith('.edu') ||
+        normalized.includes('.edu.') ||
+        normalized.includes('school') ||
+        normalized.includes('.ac.'))
+    ) {
       setStudentVerified(true);
       setIsStudentDiscountActive(true);
+      setStudentError('');
     } else {
-      alert('Please enter a valid school/university email address (.edu, ac.uk, or school domain).');
+      setStudentError('Enter a valid school email (.edu, .ac.uk, or school domain).');
     }
   };
 
-  const monthlyPrice = isStudentDiscountActive ? '$4.50' : '$9.00';
-  const yearlyPrice = isStudentDiscountActive ? '$45' : '$90';
-  const yearlyPerMonth = isStudentDiscountActive ? '$3.75' : '$7.50';
+  const monthlyPrice = isStudentDiscountActive ? '$1.99' : '$3.99';
+  const yearlyPrice = isStudentDiscountActive ? '$14.50' : '$29';
+  const yearlyPerMonth = isStudentDiscountActive ? '$1.21' : '$2.42';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -90,7 +99,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
               >
                 <span>Yearly Billing</span>
                 <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
-                  Save 20%
+                  Save 39%
                 </span>
               </button>
             </div>
@@ -236,7 +245,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                   Pay once, own all current & future Pro tools forever.
                 </p>
                 <div className="text-2xl font-extrabold text-slate-900 mb-4">
-                  $145 <span className="text-xs font-normal text-slate-500">one-time payment</span>
+                  $39 <span className="text-xs font-normal text-slate-500">one-time payment</span>
                 </div>
 
                 <ul className="space-y-2 text-xs text-slate-600 mb-6">
@@ -260,7 +269,7 @@ export const PricingModal: React.FC<PricingModalProps> = ({
                 disabled={isCheckingOut}
                 className="w-full py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
               >
-                Get Lifetime Access ($145)
+                Get Lifetime Access ($39)
               </button>
             </div>
           </div>
@@ -272,8 +281,13 @@ export const PricingModal: React.FC<PricingModalProps> = ({
               <div>
                 <h4 className="text-xs font-bold text-slate-900">Are you a Student or Teacher?</h4>
                 <p className="text-[11px] text-slate-500">
-                  Get 50% off monthly or yearly plans ($4.50/mo or $45/yr) with your school email.
+                  Get 50% off monthly or yearly plans ($1.99/mo or $14.50/yr) with your school email.
                 </p>
+                {studentError && (
+                  <p className="text-[11px] text-red-600 font-medium mt-1" role="alert">
+                    {studentError}
+                  </p>
+                )}
               </div>
             </div>
 

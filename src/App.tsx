@@ -221,6 +221,7 @@ export const App: React.FC = () => {
             savedGrids={savedGrids}
             onSaveGrid={handleSaveGrid}
             onLoadGrid={(cfg) => setActiveGridConfig(cfg)}
+            onGridConfigChange={(cfg) => setActiveGridConfig(cfg)}
           />
         )}
 

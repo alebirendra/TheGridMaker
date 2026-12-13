@@ -8,8 +8,9 @@ import {
   PaintByNumberConfig,
   ColoringPageConfig,
   PerspectiveConfig,
+  ReferenceFilterState,
 } from '../types';
-import { getA1Label, calculateGridCells, PAPER_SIZES } from './gridCalculations';
+import { getA1Label, calculateGridCells, PAPER_SIZES, posterizeValue } from './gridCalculations';
 
 /**
  * Draws the grid and labels onto a 2D canvas context
@@ -166,7 +167,13 @@ export function drawTransformedImage(
     sh = (crop.height / 100) * img.height;
   }
 
-  ctx.drawImage(img, sx, sy, sw, sh, -targetWidth / 2, -targetHeight / 2, targetWidth, targetHeight);
+  // Swap destination draw box when rotated 90 or 270 degrees so aspect ratio stays true
+  const normRot = ((transform.rotation % 360) + 360) % 360;
+  const isQuarterRotated = normRot === 90 || normRot === 270;
+  const drawW = isQuarterRotated ? targetHeight : targetWidth;
+  const drawH = isQuarterRotated ? targetWidth : targetHeight;
+
+  ctx.drawImage(img, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
 }
 
@@ -679,3 +686,216 @@ export function drawPerspectiveGrid(
 
   ctx.restore();
 }
+
+/**
+ * Applies non-destructive artist reference filters (Grayscale, Value Posterizer / Notan,
+ * Squint Blur, Contrast, Brightness, Invert) to a 2D canvas.
+ */
+export function applyReferenceFilters(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  filters: ReferenceFilterState
+) {
+  const hasCssFilters =
+    filters.grayscale ||
+    filters.blur > 0 ||
+    filters.contrast !== 100 ||
+    filters.brightness !== 100 ||
+    filters.invert;
+
+  if (hasCssFilters) {
+    const temp = document.createElement('canvas');
+    temp.width = width;
+    temp.height = height;
+    const tCtx = temp.getContext('2d');
+    if (tCtx) {
+      tCtx.drawImage(ctx.canvas, 0, 0);
+      const parts: string[] = [];
+      if (filters.grayscale) parts.push('grayscale(100%)');
+      if (filters.brightness !== 100) parts.push(`brightness(${filters.brightness}%)`);
+      if (filters.contrast !== 100) parts.push(`contrast(${filters.contrast}%)`);
+      if (filters.blur > 0) parts.push(`blur(${filters.blur}px)`);
+      if (filters.invert) parts.push('invert(100%)');
+
+      ctx.save();
+      ctx.clearRect(0, 0, width, height);
+      ctx.filter = parts.join(' ');
+      ctx.drawImage(temp, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  // Value Posterizer / Notan Study (2..8 discrete tonal steps)
+  if (filters.valueLevels >= 2) {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+    const levels = filters.valueLevels;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const quantized = posterizeValue(lum, levels);
+      if (filters.grayscale) {
+        data[i] = quantized;
+        data[i + 1] = quantized;
+        data[i + 2] = quantized;
+      } else {
+        // Preserve hue ratio while snapping luminance to value steps
+        const ratio = lum > 1 ? quantized / lum : 0;
+        data[i] = Math.min(255, Math.round(data[i] * ratio));
+        data[i + 1] = Math.min(255, Math.round(data[i + 1] * ratio));
+        data[i + 2] = Math.min(255, Math.round(data[i + 2] * ratio));
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+}
+
+/**
+ * Draws the interactive Cell Spotlight dimming mask and completed-cell check badges
+ * onto the dedicated overlay canvas so base exports stay clean.
+ */
+export function drawCellSpotlightOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cols: number,
+  rows: number,
+  activeCell: { col: number; row: number } | null,
+  completedLabels: string[],
+  spotlightEnabled: boolean
+) {
+  ctx.clearRect(0, 0, width, height);
+
+  const cellW = width / Math.max(1, cols);
+  const cellH = height / Math.max(1, rows);
+  const completedSet = new Set(completedLabels);
+
+  // 1. Subtle completed-cell tint & corner check badge
+  if (completedSet.size > 0) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const label = getA1Label(c, r);
+        if (!completedSet.has(label)) continue;
+
+        const x = c * cellW;
+        const y = r * cellH;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+        ctx.fillRect(x, y, cellW, cellH);
+
+        // Compact corner badge
+        const badgeSize = Math.max(14, Math.min(24, Math.min(cellW, cellH) * 0.25));
+        ctx.fillStyle = '#059669';
+        ctx.beginPath();
+        ctx.arc(x + cellW - badgeSize * 0.65, y + badgeSize * 0.65, badgeSize * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1.5, badgeSize * 0.11);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const cx = x + cellW - badgeSize * 0.65;
+        const cy = y + badgeSize * 0.65;
+        const s = badgeSize * 0.18;
+        ctx.beginPath();
+        ctx.moveTo(cx - s, cy);
+        ctx.lineTo(cx - s * 0.2, cy + s * 0.85);
+        ctx.lineTo(cx + s * 1.1, cy - s * 0.7);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // 2. Spotlight dimming mask around active cell
+  if (spotlightEnabled && activeCell) {
+    const ax = activeCell.col * cellW;
+    const ay = activeCell.row * cellH;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.rect(ax, ay, cellW, cellH);
+    ctx.fill('evenodd');
+
+    // Crisp amber spotlight border
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = Math.max(3, Math.min(6, Math.min(cellW, cellH) * 0.035));
+    ctx.strokeRect(ax + 1.5, ay + 1.5, Math.max(1, cellW - 3), Math.max(1, cellH - 3));
+    ctx.restore();
+  }
+}
+
+/**
+ * Renders a magnified view of a single grid cell into the Cell Inspector Loupe canvas.
+ */
+export function drawMagnifiedCellLoupe(
+  loupeCanvas: HTMLCanvasElement,
+  sourceCanvas: HTMLCanvasElement,
+  col: number,
+  row: number,
+  cols: number,
+  rows: number,
+  showSubGrid: boolean
+) {
+  const ctx = loupeCanvas.getContext('2d');
+  if (!ctx || sourceCanvas.width === 0 || sourceCanvas.height === 0) return;
+
+  const cellW = sourceCanvas.width / Math.max(1, cols);
+  const cellH = sourceCanvas.height / Math.max(1, rows);
+
+  const sx = col * cellW;
+  const sy = row * cellH;
+
+  // Target loupe canvas aspect ratio matches the cell aspect ratio
+  const maxDim = 260;
+  const cellAspect = cellW / Math.max(1, cellH);
+  const targetW = cellAspect >= 1 ? maxDim : Math.round(maxDim * cellAspect);
+  const targetH = cellAspect >= 1 ? Math.round(maxDim / cellAspect) : maxDim;
+
+  loupeCanvas.width = Math.max(80, targetW);
+  loupeCanvas.height = Math.max(80, targetH);
+
+  ctx.clearRect(0, 0, loupeCanvas.width, loupeCanvas.height);
+  ctx.drawImage(
+    sourceCanvas,
+    sx,
+    sy,
+    cellW,
+    cellH,
+    0,
+    0,
+    loupeCanvas.width,
+    loupeCanvas.height
+  );
+
+  if (showSubGrid) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 4]);
+
+    // 2x2 sub-quadrant crosshairs
+    ctx.beginPath();
+    ctx.moveTo(loupeCanvas.width / 2, 0);
+    ctx.lineTo(loupeCanvas.width / 2, loupeCanvas.height);
+    ctx.moveTo(0, loupeCanvas.height / 2);
+    ctx.lineTo(loupeCanvas.width, loupeCanvas.height / 2);
+    ctx.stroke();
+
+    // Subtle diagonals
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(loupeCanvas.width, loupeCanvas.height);
+    ctx.moveTo(loupeCanvas.width, 0);
+    ctx.lineTo(0, loupeCanvas.height);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+

@@ -26,6 +26,16 @@ export interface GridConfig {
   showCenterCross: boolean;
   showRuler: boolean;
   backgroundColor: string; // for blank grid paper mode
+  lockSquareCells?: boolean;
+}
+
+export interface ReferenceFilterState {
+  grayscale: boolean;
+  valueLevels: number; // 0 = off, 2..8 = Notan / Value Study steps
+  blur: number; // 0..10 px squint blur
+  contrast: number; // 50..200 (%)
+  brightness: number; // 50..150 (%)
+  invert: boolean;
 }
 
 export interface CropState {

@@ -177,3 +177,142 @@ export function calculateMuralScale(
     recommendedRows: Math.round(gridCols / wallAspect) || 1,
   };
 }
+
+/**
+ * Computes the row count that yields cells closest to a 1:1 square
+ * given canvas pixel dimensions and column count.
+ */
+export function calculateSquareGridRows(
+  canvasWidth: number,
+  canvasHeight: number,
+  cols: number
+): number {
+  const safeW = Math.max(1, canvasWidth);
+  const safeH = Math.max(1, canvasHeight);
+  const safeCols = Math.max(1, Math.round(cols));
+  const cellWidth = safeW / safeCols;
+  return Math.max(1, Math.min(60, Math.round(safeH / cellWidth)));
+}
+
+/**
+ * Calculates a centered percentage crop box [0..100] matching the requested aspect ratio.
+ */
+export function calculateCenteredCrop(
+  imageWidth: number,
+  imageHeight: number,
+  aspectRatio: 'free' | '1:1' | '4:5' | '3:4' | '2:3' | '16:9'
+): { x: number; y: number; width: number; height: number } {
+  if (aspectRatio === 'free' || imageWidth <= 0 || imageHeight <= 0) {
+    return { x: 0, y: 0, width: 100, height: 100 };
+  }
+
+  const ratioMap: Record<Exclude<typeof aspectRatio, 'free'>, number> = {
+    '1:1': 1,
+    '4:5': 4 / 5,
+    '3:4': 3 / 4,
+    '2:3': 2 / 3,
+    '16:9': 16 / 9,
+  };
+
+  const targetAspect = ratioMap[aspectRatio];
+  const imgAspect = imageWidth / imageHeight;
+
+  if (Math.abs(imgAspect - targetAspect) < 0.001) {
+    return { x: 0, y: 0, width: 100, height: 100 };
+  }
+
+  if (imgAspect > targetAspect) {
+    // Image is wider than target aspect: full height, reduced width
+    const widthPct = (targetAspect / imgAspect) * 100;
+    return {
+      x: Number(((100 - widthPct) / 2).toFixed(2)),
+      y: 0,
+      width: Number(widthPct.toFixed(2)),
+      height: 100,
+    };
+  } else {
+    // Image is taller than target aspect: full width, reduced height
+    const heightPct = (imgAspect / targetAspect) * 100;
+    return {
+      x: 0,
+      y: Number(((100 - heightPct) / 2).toFixed(2)),
+      width: 100,
+      height: Number(heightPct.toFixed(2)),
+    };
+  }
+}
+
+/**
+ * Maps pixel coordinates on a gridded canvas to a cell coordinate and A1 label.
+ */
+export function findCellAtPoint(
+  px: number,
+  py: number,
+  width: number,
+  height: number,
+  cols: number,
+  rows: number
+): { col: number; row: number; label: string } | null {
+  if (width <= 0 || height <= 0 || cols <= 0 || rows <= 0) return null;
+  if (px < 0 || py < 0 || px > width || py > height) return null;
+
+  const col = Math.min(cols - 1, Math.max(0, Math.floor((px / width) * cols)));
+  const row = Math.min(rows - 1, Math.max(0, Math.floor((py / height) * rows)));
+
+  return {
+    col,
+    row,
+    label: getA1Label(col, row),
+  };
+}
+
+/**
+ * Advances active cell coordinate by reading order or directional keys.
+ */
+export function getNextCellCoord(
+  col: number,
+  row: number,
+  cols: number,
+  rows: number,
+  direction: 'next' | 'prev' | 'up' | 'down' | 'left' | 'right'
+): { col: number; row: number } {
+  const safeCols = Math.max(1, cols);
+  const safeRows = Math.max(1, rows);
+  const c = Math.min(safeCols - 1, Math.max(0, col));
+  const r = Math.min(safeRows - 1, Math.max(0, row));
+
+  switch (direction) {
+    case 'next': {
+      if (c + 1 < safeCols) return { col: c + 1, row: r };
+      if (r + 1 < safeRows) return { col: 0, row: r + 1 };
+      return { col: 0, row: 0 };
+    }
+    case 'prev': {
+      if (c - 1 >= 0) return { col: c - 1, row: r };
+      if (r - 1 >= 0) return { col: safeCols - 1, row: r - 1 };
+      return { col: safeCols - 1, row: safeRows - 1 };
+    }
+    case 'right':
+      return { col: Math.min(safeCols - 1, c + 1), row: r };
+    case 'left':
+      return { col: Math.max(0, c - 1), row: r };
+    case 'down':
+      return { col: c, row: Math.min(safeRows - 1, r + 1) };
+    case 'up':
+      return { col: c, row: Math.max(0, r - 1) };
+  }
+}
+
+/**
+ * Quantizes an 8-bit luminance value [0..255] into N discrete value levels [2..8].
+ */
+export function posterizeValue(luminance: number, levels: number): number {
+  const clampedLum = Math.min(255, Math.max(0, luminance));
+  const safeLevels = Math.min(8, Math.max(2, Math.round(levels)));
+  const bucket = Math.min(
+    safeLevels - 1,
+    Math.floor((clampedLum / 256) * safeLevels)
+  );
+  return Math.round((bucket / (safeLevels - 1)) * 255);
+}
+
