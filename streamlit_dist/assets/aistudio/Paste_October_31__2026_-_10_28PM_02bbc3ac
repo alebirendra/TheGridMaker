@@ -1,0 +1,452 @@
+
+# TheGridMaker – Complete App Build Specification
+
+## 1. Product Vision & Elevator Pitch
+
+**TheGridMaker** is a **privacy-first, browser-based grid overlay and image-splitting tool** for artists, illustrators, teachers, and content creators. Its core value is letting users upload a reference photo, overlay a customizable grid, and export the gridded image for drawing, painting, or scaling – **all without the image ever leaving the user's device** (no server uploads, no accounts required for the free tier).
+
+The product follows a **freemium model**: the core grid tool is free forever, while a **Pro subscription** unlocks advanced tools like high-resolution exports, a poster splitter, paint-by-number generation, coloring-page creation, worksheet libraries, and a 30-day drawing challenge.
+
+---
+
+## 2. Target Audience & Core Use Cases
+
+| Audience | Use Case |
+|---|---|
+| **Beginner artists** | Learn proportions via the grid method |
+| **Students** | Practice accuracy in art classes |
+| **Teachers** | Create custom grid worksheets and demonstrations |
+| **Professional artists / illustrators** | Transfer and scale reference images precisely for commissions |
+| **Muralists** | Scale small sketches to wall-sized projects |
+| **Instagram creators** | Split a single image into a 3×3 (or custom) grid for profile layouts and carousels |
+
+**Primary user journeys:**
+1. **Quick grid** – Upload → set rows/cols → download gridded PNG/JPG. No signup.
+2. **Pro workflow** – Sign up → trial Pro → use advanced tools (poster splitter, paint-by-number, worksheet maker) → subscribe.
+3. **Educational path** – Teacher creates worksheets → downloads PDF → uses in class.
+
+---
+
+## 3. Feature Breakdown (Free vs. Pro)
+
+### 3.1 Free Tier (No Account Required)
+
+| Feature | Description | Source |
+|---|---|---|
+| **Core Grid Maker** | Upload any image (JPG, PNG, GIF, WEBP), overlay a customizable grid (rows, columns, line color, thickness, opacity), download as PNG or JPG. |  |
+| **Blank Grid Templates** | Generate printable grid paper without uploading an image (white or colored background). |  |
+| **Cell Labels (A1-style)** | Optional labels on grid cells for easier tracking. |  |
+| **Crop, Rotate & Straighten** | Non-destructive pre-grid adjustments: freehand crop, aspect-ratio-locked crop, 90° rotation, horizon leveling up to ±15°. |  |
+| **Instagram Grid Splitter** | Split an image into tiles for Instagram profile grids (up to 3×3 free) and carousels. |  |
+| **Local Privacy** | All processing happens in the browser via HTML5 Canvas; no uploads to servers. |  |
+| **Responsive Web App** | Works on desktop, tablet, and mobile browsers. |  |
+
+### 3.2 Pro Tier (Subscription – $9/mo monthly, $7.50/mo yearly, $145 lifetime)
+
+| Pro Feature | Description | Source |
+|---|---|---|
+| **High-Resolution Exports** | Up to 4000px preview and full-resolution downloads (free tier limited to 1600px). |  |
+| **Extended Grid Layouts** | Custom and extended Instagram layouts beyond 3×3. |  |
+| **Poster Splitter** | Print a large image across multiple Letter/A4/Legal/Tabloid/A3 sheets at real size, with grid continuation and assembly guides. |  |
+| **Paint-by-Number Generator** | Convert photos into paint-by-number templates using color clustering and region labeling. |  |
+| **Coloring Page Generator** | Convert photos into printable line-art coloring pages with adjustable detail and line thickness. |  |
+| **Worksheet Maker & Library** | 100+ ready-to-print grid drawing worksheets (PDF) across 12 themed packs, plus unlimited custom worksheet generation. |  |
+| **30-Day Grid Drawing Challenge** | Guided 30-exercise program with progress tracking, streaks, and completion certificate. |  |
+| **Mural Scaling Calculator** | Calculate scale factors between reference and canvas, including physical units. |  |
+| **Perspective Grid Generators** | 1-, 2-, and 3-point perspective grid overlays, exportable in 2K/4K and transparent PNG for Procreate/Photoshop. |  |
+| **Save Grid Setups** | Save custom grid configurations to the user account and reuse across devices. |  |
+
+---
+
+## 4. Technical Architecture
+
+### 4.1 High-Level Architecture
+
+TheGridMaker is a **client-side-heavy web application** with a **minimal backend** used only for authentication, subscription management, and serving static assets. All image processing is done in the browser.
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                        BROWSER                          │
+│                                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────┐ │
+│  │   UI Layer  │  │  Canvas     │  │  State Mgmt     │ │
+│  │  (React/    │  │  Engine     │  │  (Zustand/      │ │
+│  │   Next.js)  │  │  (HTML5     │  │   Redux)        │ │
+│  │             │  │   Canvas)   │  │                 │ │
+│  └─────────────┘  └─────────────┘  └─────────────────┘ │
+│         │                │                    │         │
+│         ▼                ▼                    ▼         │
+│  ┌─────────────────────────────────────────────────────┐│
+│  │         FileReader API / Blob API / Canvas API      ││
+│  │         (All image data stays on device)            ││
+│  └─────────────────────────────────────────────────────┘│
+└─────────────────────────────────────────────────────────┘
+         │ (HTTPS only – no image data transmitted)
+         ▼
+┌─────────────────────────────────────────────────────────┐
+│                      BACKEND (Light)                    │
+│                                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────┐ │
+│  │  Auth API   │  │  Payment    │  │  Content API    │ │
+│  │  (NextAuth/ │  │  (Stripe)   │  │  (Worksheets,   │ │
+│  │   Clerk)    │  │             │  │   Guides, etc.) │ │
+│  └─────────────┘  └─────────────┘  └─────────────────┘ │
+│         │                │                    │         │
+│         ▼                ▼                    ▼         │
+│  ┌─────────────────────────────────────────────────────┐│
+│  │              Database (PostgreSQL)                  ││
+│  │   Users, Subscriptions, Saved Grid Setups,          ││
+│  │   Challenge Progress, Worksheet Metadata            ││
+│  └─────────────────────────────────────────────────────┘│
+└─────────────────────────────────────────────────────────┘
+```
+
+### 4.2 Recommended Tech Stack
+
+| Layer | Technology | Rationale |
+|---|---|---|
+| **Frontend Framework** | **Next.js 14+ (App Router)** with **React 18/19** and **TypeScript** | SSR for marketing pages, client components for the editor. Proven for canvas-heavy tools. |
+| **Styling** | **Tailwind CSS** + **shadcn/ui** | Rapid, consistent UI; mobile-first responsive design. |
+| **Canvas / Image Processing** | **HTML5 Canvas API** (native) + optionally **Konva.js / react-konva** for interactive layers | Konva provides layer management, drag-and-drop, and transform handles – useful for advanced grid manipulation. |
+| **State Management** | **Zustand** or **Redux Toolkit** | Lightweight, scalable for editor state (grid config, history, etc.). |
+| **File Handling** | **FileReader API**, **Blob API**, **Canvas.toBlob()** | Core to local, privacy-first processing. |
+| **Backend Runtime** | **Node.js** with **Next.js API Routes** (or separate Express/NestJS if scaling) | Minimal backend for auth and payments. |
+| **Authentication** | **NextAuth.js** or **Clerk** | Email/password, OAuth (Google), magic links. Optional for free tier, required for Pro. |
+| **Database** | **PostgreSQL** (via **Prisma** or **Drizzle ORM**) | Relational data: users, subscriptions, saved setups, challenge progress. |
+| **Payments** | **Stripe** (Checkout + Customer Portal + Webhooks) | Subscriptions, trials, student discounts, lifetime plans. Mature, well-documented. |
+| **PDF Generation** | **jsPDF** (client-side) or **PDFKit** (server-side for complex multi-page poster splitting) | Poster splitter and worksheet exports need multi-page PDF generation. |
+| **Image Algorithms (Pro)** | **OpenCV.js** (client-side) for edge detection / Canny; **K-Means clustering** (custom or library) for paint-by-number | Coloring page generator and paint-by-number rely on image processing. |
+| **Deployment** | **Vercel** (frontend) + **Neon/Supabase** (Postgres) | Zero-config scaling for Next.js; generous free tiers. |
+
+### 4.3 Critical Architecture Decision: Privacy-First Processing
+
+TheGridMaker's marketing and trust pages emphasize **zero server uploads**. This must be reflected in the architecture:
+
+- **No image data ever sent to backend.** Use `FileReader` to read files locally, draw to `<canvas>`, and export via `canvas.toBlob()`.
+- **No database for images.** Only store user metadata, grid presets (JSON), and subscription status.
+- **Verify privacy:** The app explicitly tells users to open DevTools → Network tab and confirm zero external requests when uploading an image.
+
+This is not just a technical choice – it's a **core product differentiator**. Do not compromise it for convenience.
+
+---
+
+## 5. Detailed Feature Implementation Notes
+
+### 5.1 Core Grid Engine
+
+**Input:** Image file (JPG, PNG, GIF, WEBP) or blank canvas.
+
+**Controls:**
+- **Rows & Columns:** Numeric inputs (e.g., 2–50+). Presets: 3×3, 4×4, 5×5, 8×8, 10×10, 12×12.
+- **Line Color:** Color picker (default: red or high-contrast).
+- **Line Thickness:** Slider (1–10 px).
+- **Opacity:** Slider (0–100%).
+- **Cell Labels:** Toggle A1-style labels (A1, A2, B1, B2…).
+
+**Rendering Pipeline:**
+1. Load image into an offscreen `<canvas>` (or use `createImageBitmap` for performance).
+2. Draw the image at natural or scaled resolution.
+3. Calculate cell dimensions: `cellWidth = canvasWidth / columns`, `cellHeight = canvasHeight / rows`.
+4. Draw grid lines at each cell boundary using `ctx.beginPath()`, `ctx.moveTo()`, `ctx.lineTo()`, `ctx.stroke()`.
+5. If labels enabled, use `ctx.fillText()` at the center of each cell.
+6. Export: `canvas.toBlob()` → `URL.createObjectURL()` → download link.
+
+**Performance:** For large images, use **offscreen canvas** and consider **Web Workers** for heavy operations (e.g., poster splitting, paint-by-number).
+
+### 5.2 Crop, Rotate & Straighten (Free)
+
+- **Crop:** Freehand rectangle or aspect-ratio-locked (1:1, 4:5, 3:4, 2:3, 16:9). Non-destructive – store crop rectangle in state, apply at render time.
+- **Rotate:** 90° increments.
+- **Straighten:** Slider for ±15° rotation, applied via `ctx.translate()` + `ctx.rotate()` before drawing.
+- **Reset:** Restore original image at any time.
+
+### 5.3 Instagram Grid Splitter (Free up to 3×3, Pro for extended)
+
+- **Modes:** Grid (e.g., 3×3), Vertical slices, Horizontal slices, Custom rows/columns.
+- **Tile Generation:** For a 3×3 split, create 9 separate canvases, each sized `originalWidth/3 × originalHeight/3`, and copy the corresponding region using `ctx.drawImage()`.
+- **Smart Ordering:** Number tiles 1–9 in reading order for Instagram posting.
+- **Export:** Download individual PNGs or a ZIP (use JSZip).
+
+### 5.4 Poster Splitter (Pro)
+
+**Goal:** Print a large image across multiple standard sheets (Letter, A4, Legal, Tabloid, A3) at real size, with grid continuation and assembly guides.
+
+**Implementation:**
+1. User sets **final physical width** (inches/cm) and selects paper size.
+2. Calculate **scale factor** = `finalWidthInPixels / originalWidthInPixels` (using DPI).
+3. Calculate **sheet grid** = `ceil(finalWidth / printableWidth)` × `ceil(finalHeight / printableHeight)`.
+4. For each sheet:
+   - Create a canvas at `printableWidth × printableHeight` (at target DPI, e.g., 300).
+   - Copy the corresponding region of the scaled image into the sheet canvas.
+   - Draw the grid overlay (continuing cell labels across sheets).
+   - Add **overlap guides** (dashed lines) and **corner cut ticks**.
+5. Combine all sheets into a **single PDF** using **jsPDF** (client-side) or send sheet metadata to a backend PDF service (if using server-side).
+6. Include an **assembly sheet** mapping page numbers to grid positions.
+
+**Pro features:** Unlimited sheets, 300 DPI, mirror mode, ink-saver mode.
+
+### 5.5 Paint-by-Number Generator (Pro)
+
+**Algorithm (client-side):**
+1. **Downscale** image for clustering performance.
+2. **K-Means clustering** to reduce to a palette of N colors (e.g., 15–30).
+3. **Median filter** to reduce noise.
+4. **Connected-component labeling** to identify monochromatic regions.
+5. **Merge small regions** into neighboring regions based on color similarity and size.
+6. **Assign numbers** to each color/region; place labels at the most open point of each region with a white halo for legibility.
+7. **Export:** Two PDFs – (a) numbered template (regions + numbers), (b) color key/legend.
+
+**Libraries:** OpenCV.js for morphology and connected components; custom K-Means or `ml-kmeans` npm package.
+
+### 5.6 Coloring Page Generator (Pro)
+
+**Algorithm (client-side):**
+1. Convert image to grayscale.
+2. Apply **Gaussian blur** to reduce noise.
+3. Apply **Canny edge detection** (OpenCV.js) or **adaptive thresholding** for bold outlines.
+4. **Despeckle** and **morphological dilation** to thicken lines (user-adjustable).
+5. Allow **detail level** (fine vs. bold) and **line thickness** controls.
+6. Export as **print-ready PDF** (lossless) or PNG.
+
+### 5.7 Worksheet Maker & Library (Pro)
+
+- **Library:** Pre-generated PDFs (100+ pages) stored in object storage (S3/R2) and served via signed URLs to Pro users.
+- **Worksheet Maker:** User uploads an image, selects grid size (3×3, 4×4, 5×5), and downloads a PDF worksheet with:
+  - Gridded reference image (top half).
+  - Blank grid (bottom half) for drawing.
+  - Title and instructions.
+- **Implementation:** Use `jsPDF` client-side or a server-side PDF worker for batch generation.
+
+### 5.8 30-Day Challenge (Pro Trial / Pro)
+
+**Data model:**
+```
+Challenge {
+  id, name, days: [ { dayNumber, prompt, techniqueTip, resourceUrl } ]
+}
+UserChallengeProgress {
+  userId, challengeId, completedDays: [1, 5, 6, 7...], currentStreak, lastCompletedAt
+}
+```
+**Logic:**
+- Day 1–7 free for all accounts; Day 8–30 requires Pro trial or subscription.
+- **Streak calculation:** Increment if `lastCompletedAt` is yesterday; reset if gap > 1 day.
+- **Certificate:** Generate a PDF certificate on completion (jsPDF).
+- **UI:** Calendar grid view; tick days from any device (requires auth).
+
+### 5.9 Authentication & Account (Optional for Free, Required for Pro)
+
+- **Auth providers:** Email/password, Google OAuth, magic link.
+- **Session management:** HTTP-only cookies (NextAuth) or JWT.
+- **Account page:** Shows subscription status, trial days remaining, saved grid setups, challenge progress, and student verification status.
+
+### 5.10 Subscriptions & Payments (Stripe)
+
+**Plans:**
+
+| Plan | Price | Billing |
+|---|---|---|
+| Free | $0 | Forever |
+| Pro Monthly | $9/mo | Monthly |
+| Pro Yearly | $90/yr ($7.50/mo) | Yearly |
+| Pro Lifetime | $145 once | One-time |
+| Student Pro | 50% off monthly/yearly | Verified school email |
+
+**Stripe Integration:**
+- **Checkout:** Stripe Checkout for subscription and lifetime purchases.
+- **Trial:** 14-day free trial with no charge today; email reminder 3 days before trial ends.
+- **Webhooks:** Handle `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`.
+- **Customer Portal:** Allow users to update payment method, cancel, or pause subscription.
+- **Student Verification:** Send verification link to school email; on click, apply 50% coupon to subscription.
+
+**Security:** Never handle raw card data – Stripe.js/Elements or Checkout handles PCI compliance.
+
+---
+
+## 6. Data Models (PostgreSQL / Prisma Schema – High Level)
+
+```prisma
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  name          String?
+  image         String?
+  role          Role     @default(USER)
+  studentVerified Boolean @default(false)
+  createdAt     DateTime @default(now())
+  subscription  Subscription?
+  savedGrids    SavedGrid[]
+  challengeProgress ChallengeProgress[]
+}
+
+model Subscription {
+  id                   String   @id @default(cuid())
+  userId               String   @unique
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  stripePriceId        String?
+  status               SubscriptionStatus // ACTIVE, TRIALING, PAST_DUE, CANCELED, LIFETIME
+  currentPeriodEnd     DateTime?
+  trialEnd             DateTime?
+  plan                 Plan     // FREE, PRO_MONTHLY, PRO_YEARLY, PRO_LIFETIME, STUDENT_MONTHLY, STUDENT_YEARLY
+  user                 User     @relation(fields: [userId], references: [id])
+}
+
+model SavedGrid {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  config    Json     // { rows, columns, lineColor, thickness, opacity, labels, ... }
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id])
+}
+
+model ChallengeProgress {
+  id              String   @id @default(cuid())
+  userId          String
+  challengeId     String
+  completedDays   Int[]    // [1, 2, 3, ...]
+  currentStreak   Int      @default(0)
+  lastCompletedAt DateTime?
+  user            User     @relation(fields: [userId], references: [id])
+  @@unique([userId, challengeId])
+}
+```
+
+**Note:** No image data is stored in the database. Grid configurations are stored as lightweight JSON.
+
+---
+
+## 7. UI/UX Design Requirements
+
+### 7.1 Layout Principles
+
+- **Two-column editor layout** (desktop):
+  - **Left column (60–65%):** Canvas preview area with image + grid overlay.
+  - **Right column (35–40%):** Control panel (accordion or tabbed sections for Grid, Crop, Labels, Export).
+- **Mobile:** Canvas on top, controls in a bottom sheet or collapsible panel.
+- **Sticky header:** Logo, "Pro" upsell link, account menu (if signed in).
+- **Footer:** Links to FAQ, Privacy, Terms, Changelog, Artist Stories, Pricing.
+
+### 7.2 Key Screens
+
+| Screen | Purpose |
+|---|---|
+| **Home / Editor** | Core grid maker. Drag-and-drop upload zone, live canvas preview, control panel. |
+| **Pricing** | Comparison table (Free vs. Pro), plan selection, Stripe checkout buttons. |
+| **Account Dashboard** | Subscription status, trial countdown, saved grids, challenge progress. |
+| **Challenge Page** | 30-day calendar view, day prompts, streak display, certificate download. |
+| **FAQ** | Accordion-style Q&A covering privacy, formats, printing, grid sizing. |
+| **Trust & Security** | Privacy commitments, technical transparency, DevTools verification guide. |
+| **Changelog** | Product updates feed (version, date, features, fixes). |
+| **Artist Stories** | Testimonials / case studies (social proof). |
+
+### 7.3 UX Details
+
+- **No signup wall** for free features – upload → edit → download in under 10 seconds.
+- **Live preview:** Grid updates in real time as sliders/numeric inputs change.
+- **Undo/Redo:** Maintain a history stack of grid/crop/rotate states.
+- **Persist draft:** Save editor state to `localStorage` so a refresh doesn't lose work (non-destructive, as mentioned in changelog).
+- **Keyboard shortcuts:** `Ctrl/Cmd + Z` (undo), `Ctrl/Cmd + Shift + Z` (redo), `Ctrl/Cmd + S` (export).
+- **Accessibility:** ARIA labels on controls, keyboard-navigable canvas, high-contrast mode.
+
+---
+
+## 8. Step-by-Step Build Plan (for the Developer)
+
+### Phase 1: Foundation (Weeks 1–2)
+1. Scaffold **Next.js 14+ (App Router)** + **TypeScript** + **Tailwind CSS** + **shadcn/ui**.
+2. Set up **PostgreSQL** (Neon/Supabase) + **Prisma** schema.
+3. Configure **NextAuth** (or Clerk) with email/password and Google OAuth.
+4. Set up **Stripe** products/prices (monthly, yearly, lifetime, student coupons) and webhook endpoint.
+5. Build the **marketing landing page** (hero, feature overview, privacy badge, CTA to editor).
+
+### Phase 2: Core Grid Engine (Weeks 2–4)
+1. Build the **editor shell** (canvas area + control panel).
+2. Implement **image upload** via drag-and-drop and file picker (FileReader API).
+3. Implement **grid rendering** on `<canvas>` with rows, columns, line color, thickness, opacity.
+4. Add **cell labels** (A1-style) toggle.
+5. Implement **export** (PNG/JPG) via `canvas.toBlob()` and download link.
+6. Add **crop, rotate, straighten** controls (non-destructive state).
+7. Persist editor draft to `localStorage`.
+8. Build **blank grid template** generator.
+
+### Phase 3: Instagram Splitter (Week 4)
+1. Implement split modes (grid, vertical, horizontal, custom).
+2. Generate individual tile canvases and download as ZIP (JSZip).
+3. Add "Smart Ordering" numbering for Instagram posting.
+
+### Phase 4: Authentication & Pro Gating (Week 5)
+1. Wire up sign-up / sign-in flows.
+2. Implement **feature gating**: free vs. Pro checks on the client and server.
+3. Build **account dashboard** (subscription status, saved grids, trial countdown).
+4. Implement **save grid setups** (JSON config to `SavedGrid` table).
+
+### Phase 5: Payments & Subscriptions (Weeks 5–6)
+1. Integrate **Stripe Checkout** for subscription and lifetime purchases.
+2. Implement **14-day free trial** with email reminders.
+3. Handle **Stripe webhooks** to update subscription status in the database.
+4. Build **Customer Portal** link for managing/canceling subscriptions.
+5. Implement **student verification** (school email link + coupon application).
+
+### Phase 6: Pro Tools – Poster Splitter & Algorithms (Weeks 6–8)
+1. **Poster Splitter:** Scale calculation, sheet grid generation, canvas per sheet, PDF assembly (jsPDF).
+2. **Paint-by-Number Generator:** K-Means clustering, connected-component labeling, number placement, PDF export.
+3. **Coloring Page Generator:** Canny edge detection (OpenCV.js), despeckle, line thickness controls, PDF export.
+4. **Mural Scaling Calculator** (formula-based; straightforward).
+5. **Perspective Grid Generators** (1/2/3-point; mathematical projection).
+
+### Phase 7: Content & Challenge (Weeks 8–9)
+1. Seed **worksheet library** (PDFs) in object storage; serve signed URLs to Pro users.
+2. Build **Worksheet Maker** (upload → configure → download PDF).
+3. Build **30-Day Challenge** system: seed challenges, progress tracking, streak logic, certificate PDF.
+4. Build **changelog page** (static content managed via CMS or MDX).
+
+### Phase 8: Polish, Testing & Launch (Weeks 9–10)
+1. **Performance:** Web Workers for heavy algorithms (paint-by-number, poster splitting); offscreen canvas; lazy-load Pro tools.
+2. **Privacy verification:** Ensure zero network requests for image data; document in Trust & Security page.
+3. **Responsive testing** across Chrome, Safari, Firefox, Edge, iOS, Android.
+4. **Accessibility audit** (WCAG 2.1 AA).
+5. **SEO:** Meta tags, Open Graph, sitemap, structured data for FAQ.
+6. **Analytics:** Privacy-friendly analytics (e.g., Plausible) – no user image tracking.
+7. **Deploy** to Vercel; set up monitoring (Sentry) and uptime checks.
+
+---
+
+## 9. Non-Functional Requirements
+
+| Requirement | Target |
+|---|---|
+| **Privacy** | No image data transmitted to servers. All processing in-browser. Verifiable via DevTools. |
+| **Performance** | Grid rendering < 100ms for images up to 4000px; Pro algorithms (paint-by-number) < 5s. |
+| **Scalability** | Static frontend + serverless API routes; database connection pooling via Prisma. |
+| **SEO** | SSR marketing pages; FAQ structured data; fast Core Web Vitals. |
+| **Accessibility** | Keyboard navigable controls; ARIA labels; color contrast ≥ 4.5:1. |
+| **Browser Support** | Latest 2 versions of Chrome, Safari, Firefox, Edge; iOS 15+, Android 10+. |
+| **Security** | HTTPS, CSP headers, Stripe PCI compliance, no secrets in client bundle. |
+
+---
+
+## 10. Key Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| **Canvas memory limits on mobile** for large images | Downscale preview; process exports in Web Workers; warn users for images > 4000px. |
+| **PDF generation performance** for poster splitter | Use client-side jsPDF with streaming; consider server-side PDF worker for very large sheets. |
+| **Stripe webhook reliability** | Idempotency keys; retry logic; verify webhook signatures. |
+| **Image format compatibility** (e.g., animated GIF, CMYK) | Normalize to sRGB via canvas; use `createImageBitmap` with fallback. |
+| **Scope creep in Pro tools** | Prioritize: grid → Instagram splitter → poster splitter → paint-by-number → coloring page. Launch MVP with grid + splitter + payments first. |
+
+---
+
+## 11. Summary for the Developer
+
+**Build a privacy-first, browser-based grid overlay and image-splitting web app** with:
+
+- **Free core:** upload → grid → export, no signup.
+- **Pro subscription:** Stripe-powered, unlocks high-res exports, poster splitter, paint-by-number, coloring pages, worksheet library, and a 30-day challenge.
+- **Tech stack:** Next.js + TypeScript + Tailwind + HTML5 Canvas (+ Konva for advanced layers) + PostgreSQL/Prisma + NextAuth + Stripe.
+- **Architecture:** Client-side image processing via Canvas API; minimal backend for auth, payments, and content only.
+- **Critical constraint:** **Never upload user images to a server.** This is both a technical and marketing requirement.
+
+The full feature set, data models, UI screens, and phased build plan are detailed above. This specification should give your developer everything needed to scope, estimate, and execute the project.
